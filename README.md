@@ -333,6 +333,8 @@ Stepwise check (mean mAP50): `affine` > `affine_medium` > `affine_strong` for bo
 
 **Composition and `close_mosaic`.** `--online-augmentation` accepts `+`-joined components in the fixed Ultralytics order (`mosaic`, `affine`, `hflip`, `hsv`), for example `mosaic+hflip+hsv`. `augment_image` composes the forward matrices so composed geometry keeps boxes aligned with pixels, and the appearance component is applied last. `--close-mosaic-epochs N` switches the training dataset to the non-mosaic remainder for the final `N` epochs, matching Ultralytics `close_mosaic`; validation always stays `none`. Both are exercised by `run_phase4_mosaic_composition.bat`.
 
+**Gradient accumulation (`nbs`).** Both trainers accept `--nominal-batch-size`, matching Ultralytics' `nbs`: the optimizer steps once per `round(nbs / --batch-size)` micro-batches and that window's micro-batch losses are averaged, so `--nominal-batch-size 64` reproduces a 64-image update at any micro-batch size. The default `0` disables accumulation and preserves every earlier result exactly. The Phase 4 `nbs 64` runs are registered in the practical plan.
+
 ```
 
 ### Phase 2 Component 2 train-only horizontal flip: evaluated, split verdict

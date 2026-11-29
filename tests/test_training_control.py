@@ -21,6 +21,7 @@ from training_control import (
     PlateauEarlyStopping,
     PlateauEarlyStoppingConfig,
     checkpoint_selection_improved,
+    gradient_accumulation_steps,
     initial_checkpoint_selection_value,
     validate_training_control_compatibility,
 )
@@ -232,6 +233,7 @@ def test_kfold_train_commands_forward_resize_mode() -> None:
     shared = {
         "epochs": 1,
         "batch_size": 2,
+        "nominal_batch_size": 0,
         "imgsz": 640,
         "resize_mode": "letterbox",
         "lr": 1e-4,
@@ -283,6 +285,16 @@ def test_kfold_train_commands_forward_resize_mode() -> None:
     ):
         resize_index = command.index("--resize-mode")
         assert command[resize_index + 1] == "letterbox"
+        nominal_index = command.index("--nominal-batch-size")
+        assert command[nominal_index + 1] == "0"
+
+
+def test_gradient_accumulation_matches_nominal_batch() -> None:
+    """nbs 64 must average 8 micro-batches at batch 8 and 32 at batch 2, and 0 stays off."""
+    assert gradient_accumulation_steps(64, 8) == 8
+    assert gradient_accumulation_steps(64, 2) == 32
+    assert gradient_accumulation_steps(0, 8) == 1
+    assert gradient_accumulation_steps(8, 64) == 1
 
 
 def main() -> None:
@@ -304,6 +316,8 @@ def main() -> None:
     print("kfold_runners_accept_early_stopped_checkpoints: passed")
     test_kfold_train_commands_forward_resize_mode()
     print("kfold_train_commands_forward_resize_mode: passed")
+    test_gradient_accumulation_matches_nominal_batch()
+    print("gradient_accumulation_matches_nominal_batch: passed")
 
 
 if __name__ == "__main__":

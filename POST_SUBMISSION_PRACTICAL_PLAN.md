@@ -295,6 +295,22 @@ On the four classes whose ground truth is well defined, the custom Faster R-CNN 
 
 **Outcome (2026-11-15): rejected for both models.** The first attempt was invalidated by a quadrant-cropping defect in `apply_mosaic` — the frame was warped into a half-size quadrant without a downscale, so labels pointed at the wrong pixels — and all four runs were retrained after the fix. Custom YOLO26 fell to mAP50 `0.1553 ± 0.0124` from `0.2320 ± 0.0113` and Faster R-CNN to `0.2452 ± 0.0447` from `0.4429 ± 0.0084`; mAP50 was lower on all six folds, and Spaghetti AP50 fell for YOLO26 (`0.0528` vs `0.0576`) while rising only `+0.0055` for Faster R-CNN, so the pre-registered rule fails on both architectures. Neither selected recipe changes. The expected mechanism held: halving object scale costs the thin classes first (Layer cracking `−0.0986` and `−0.1883`), and because the treatment also replaced `affine` and added `hsv` — the latter already rejected in Phase 2 on both models — the loss cannot be credited to mosaic alone. This bounds the augmentation-recipe contribution to the remaining gap and closes Phase 4's training branch in favour of gradient accumulation and pretrained initialization.
 
+## Phase 4: Third Experiment — Nominal Batch Size 64 via Gradient Accumulation (both models)
+
+**Why this is next.** Ultralytics trains with `nbs 64`: the optimizer steps once per `round(64 / batch)` micro-batches, so an `8`-image YOLO batch and a `2`-image Faster R-CNN batch both update as if the batch were 64. The custom trainers instead stepped every micro-batch, so at the selected recipes they take 8x (YOLO26) and 32x (Faster R-CNN) more updates per epoch than the reference implementation at the same `--batch-size`. This is the largest remaining difference in the optimization loop and the last Phase 4 item before pretrained initialization.
+
+**What changes in the code.** Both trainers accept `--nominal-batch-size`; `0` disables it and reproduces every earlier recipe exactly. When set, `run_epoch` averages the micro-batch losses over the window (`loss / steps`), clips once per window, steps the optimizer and the `GradScaler` once per window, steps the trailing partial window at epoch end, and keeps EMA on the optimizer-step clock. Both k-fold runners validate, record, and forward the flag. Learning rate, weight decay, per-step clipping, loss terms, augmentation, geometry, data, folds, and epoch budget are unchanged.
+
+**Scope.** Training only, on the frozen 3-fold grouped-development folds at 960 px, one paired run per architecture against that architecture's selected baseline. No data, label, fold, threshold, augmentation, architecture, loss, optimizer, inference, or candidate-test change.
+
+**Commands.** `--nominal-batch-size 64` added to each selected recipe: YOLO26 at `--batch-size 8` (8 micro-batches per step) into `runs/yolo26/post_submission_letterbox_affine_nbs64`, and Faster R-CNN at `--batch-size 2` (32 micro-batches per step) into `runs/faster_rcnn/post_submission_letterbox_affine_nbs64`. Both keep `--online-augmentation affine`: the Faster R-CNN selected recipe is `letterbox + hflip + affine` in name only, and its baseline command stacks `affine` alone.
+
+**Decision rule, fixed before running.**
+
+- Adopt only if mAP50 rises on at least two of three folds for that architecture and Spaghetti AP50 does not fall.
+
+**Honest expectation.** The effective batch grows while the epoch budget and learning rate stay fixed, so each run takes 8x and 32x fewer optimizer steps per epoch than its baseline — roughly 18 steps per epoch for both architectures at the frozen fold sizes. Matching the reference nominal batch is not automatically better: at the same 50 epochs and `1e-4` this can undertrain, and a regression is a real possible outcome. The experiment measures whether the reference nominal batch accounts for part of the gap, not an assumed improvement.
+
 ## Ordered Roadmap
 
 | Phase | Work | Output / decision gate |

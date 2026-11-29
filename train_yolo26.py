@@ -40,6 +40,7 @@ from online_augmentation import (
     validate_online_augmentation,
 )
 from training_control import (
+    DEFAULT_NOMINAL_BATCH_SIZE,
     EpochLRScheduler,
     PlateauEarlyStopping,
     add_checkpoint_selection_argument,
@@ -47,6 +48,7 @@ from training_control import (
     add_plateau_early_stopping_arguments,
     checkpoint_selection_improved,
     epoch_lr_schedule_config_from_args,
+    gradient_accumulation_steps,
     initial_checkpoint_selection_value,
     plateau_early_stopping_config_from_args,
     validate_checkpoint_selection,
@@ -658,6 +660,7 @@ def run_epoch(
     nc: int,
     use_amp: bool,
     ema: ModelEMA | None = None,
+    accumulate: int = 1,
 ) -> Tuple[float, float, float]:
     training = optimizer is not None
     model.train(training)
@@ -666,12 +669,13 @@ def run_epoch(
     total_cls = 0.0
     total_box = 0.0
     num_batches = 0
+    window_steps = max(1, accumulate)
 
     for images, targets in loader:
         images = images.to(device, non_blocking=True)
         targets = [target.to(device) for target in targets]
 
-        if training:
+        if training and (num_batches % window_steps) == 0:
             optimizer.zero_grad(set_to_none=True)
 
         with torch.set_grad_enabled(training):
@@ -686,13 +690,20 @@ def run_epoch(
                 )
 
             if training:
-                scaler.scale(loss.total).backward()
-                scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=10.0)
-                scaler.step(optimizer)
-                scaler.update()
-                if ema is not None:
-                    ema.update(model)
+                # Average the micro-batch losses over the accumulation window so one
+                # optimizer step approximates the nominal batch size.
+                scaler.scale(loss.total / window_steps).backward()
+                window_end = (
+                    (num_batches + 1) % window_steps == 0
+                    or num_batches + 1 == len(loader)
+                )
+                if window_end:
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=10.0)
+                    scaler.step(optimizer)
+                    scaler.update()
+                    if ema is not None:
+                        ema.update(model)
 
         total_loss += float(loss.total.detach().item())
         total_cls += float(loss.cls_loss.item())
@@ -830,6 +841,15 @@ def parse_args() -> argparse.Namespace:
         default=0,
         help="Disable the mosaic component for the final N epochs, mirroring Ultralytics close_mosaic",
     )
+    parser.add_argument(
+        "--nominal-batch-size",
+        type=int,
+        default=DEFAULT_NOMINAL_BATCH_SIZE,
+        help=(
+            "Ultralytics-style nominal batch size for gradient accumulation; the optimizer "
+            "steps once per round(nbs / --batch-size) micro-batches. 0 disables accumulation"
+        ),
+    )
     parser.add_argument("--device", type=str, default="cuda", help="Training device, e.g. cuda or cuda:0")
     parser.add_argument("--scale", type=str, default="n", help="YOLO26 scale variant")
     parser.add_argument(
@@ -904,6 +924,9 @@ def main() -> None:
         raise ValueError("--close-mosaic-epochs requires a policy with a mosaic component")
     args.resize_mode = validate_resize_mode(args.resize_mode)
     args.ema_decay = validate_ema_decay(args.ema_decay)
+    if args.nominal_batch_size < 0:
+        raise ValueError("--nominal-batch-size must be non-negative")
+    accumulate = gradient_accumulation_steps(args.nominal_batch_size, args.batch_size)
     training_control_config = plateau_early_stopping_config_from_args(args)
     epoch_lr_schedule_config = epoch_lr_schedule_config_from_args(args)
     validate_training_control_compatibility(training_control_config, epoch_lr_schedule_config)
@@ -970,7 +993,11 @@ def main() -> None:
     optimizer = AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     training_control = PlateauEarlyStopping(optimizer, training_control_config)
     ema = (
-        ModelEMA(model, decay=args.ema_decay, updates_per_epoch=len(train_loader))
+        ModelEMA(
+            model,
+            decay=args.ema_decay,
+            updates_per_epoch=max(1, (len(train_loader) + accumulate - 1) // accumulate),
+        )
         if args.ema_decay > 0.0
         else None
     )
@@ -1050,6 +1077,15 @@ def main() -> None:
             f"Model EMA: decay_per_epoch={ema.decay:g} updates_per_epoch={ema.updates_per_epoch} "
             f"per_update_decay={ema.per_update_decay:.8f}; mAP50 selection uses EMA weights"
         )
+    if accumulate == 1:
+        print("Gradient accumulation: disabled (one optimizer step per micro-batch)")
+    else:
+        optimizer_steps = max(1, (len(train_loader) + accumulate - 1) // accumulate)
+        print(
+            f"Gradient accumulation: nominal_batch_size={args.nominal_batch_size} "
+            f"micro_batch_size={args.batch_size} steps={accumulate} "
+            f"optimizer_steps_per_epoch={optimizer_steps}"
+        )
     if sampler_counts is not None:
         count_summary = ", ".join(f"class_{class_id}:{count}" for class_id, count in enumerate(sampler_counts))
         print(
@@ -1079,6 +1115,7 @@ def main() -> None:
             nc=args.num_classes,
             use_amp=use_amp,
             ema=ema,
+            accumulate=accumulate,
         )
         val_loss, val_cls, val_box = run_epoch(
             model,

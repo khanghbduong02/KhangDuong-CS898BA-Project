@@ -25,6 +25,7 @@ from training_control import (
     DEFAULT_CHECKPOINT_SELECTION,
     DEFAULT_COSINE_FINAL_FACTOR,
     DEFAULT_LR_SCHEDULE,
+    DEFAULT_NOMINAL_BATCH_SIZE,
     DEFAULT_WARMUP_EPOCHS,
     DEFAULT_WARMUP_START_FACTOR,
     add_checkpoint_selection_argument,
@@ -43,6 +44,7 @@ def training_settings(args: argparse.Namespace, num_classes: int) -> dict[str, A
     return {
         "epochs": args.epochs,
         "batch_size": args.batch_size,
+        "nominal_batch_size": args.nominal_batch_size,
         "imgsz": args.imgsz,
         "resize_mode": args.resize_mode,
         "lr": args.lr,
@@ -91,6 +93,8 @@ def build_train_command(
         str(args.epochs),
         "--batch-size",
         str(args.batch_size),
+        "--nominal-batch-size",
+        str(args.nominal_batch_size),
         "--imgsz",
         str(args.imgsz),
         "--resize-mode",
@@ -216,6 +220,8 @@ def completed_run_matches(
             actual = DEFAULT_RESIZE_MODE
         if key == "ema_decay" and actual is None:
             actual = DEFAULT_EMA_DECAY
+        if key == "nominal_batch_size" and actual is None:
+            actual = DEFAULT_NOMINAL_BATCH_SIZE
         if not values_match(expected, actual):
             mismatches.append(f"{key}: expected {expected!r}, found {actual!r}")
 
@@ -296,6 +302,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--epochs", type=int, required=True, help="Identical epoch budget for every fold")
     parser.add_argument("--batch-size", type=int, default=8)
+    parser.add_argument(
+        "--nominal-batch-size",
+        type=int,
+        default=DEFAULT_NOMINAL_BATCH_SIZE,
+        help="Ultralytics-style nbs for gradient accumulation; 0 disables accumulation",
+    )
     parser.add_argument("--imgsz", type=int, default=640)
     parser.add_argument(
         "--resize-mode",
@@ -376,6 +388,8 @@ def main() -> None:
         raise ValueError("--close-mosaic-epochs requires a policy with a mosaic component")
     args.resize_mode = validate_resize_mode(args.resize_mode)
     args.ema_decay = validate_ema_decay(args.ema_decay)
+    if args.nominal_batch_size < 0:
+        raise ValueError("--nominal-batch-size must be non-negative")
     if args.ema_decay > 0.0 and checkpoint_selection != "map50":
         raise ValueError("--ema-decay requires --checkpoint-selection map50")
     if not args.data_root.is_dir():

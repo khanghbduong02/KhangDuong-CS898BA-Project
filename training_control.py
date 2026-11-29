@@ -30,6 +30,7 @@ LR_SCHEDULE_CHOICES = ("constant", "cosine")
 DEFAULT_WARMUP_EPOCHS = 0
 DEFAULT_WARMUP_START_FACTOR = 0.1
 DEFAULT_COSINE_FINAL_FACTOR = 0.02
+DEFAULT_NOMINAL_BATCH_SIZE = 0
 
 
 @dataclass(frozen=True)
@@ -349,6 +350,23 @@ def epoch_lr_schedule_config_from_args(args: argparse.Namespace) -> EpochLRSched
     )
     config.validate()
     return config
+
+
+def gradient_accumulation_steps(nominal_batch_size: int, batch_size: int) -> int:
+    """Return how many micro-batches one optimizer step must average.
+
+    ``0`` disables accumulation and preserves the historical one-step-per-batch
+    behavior. Otherwise the optimizer steps once per ``round(nbs / batch_size)``
+    micro-batches, so each update sees roughly the nominal number of images
+    (Ultralytics ``nbs``).
+    """
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive for gradient accumulation")
+    if nominal_batch_size < 0:
+        raise ValueError("nominal_batch_size must be non-negative")
+    if nominal_batch_size == 0:
+        return 1
+    return max(int(round(nominal_batch_size / batch_size)), 1)
 
 
 def validate_training_control_compatibility(
