@@ -13,6 +13,7 @@ from demo_custom_detector_comparison import (
     _filter_display_detections,
     _to_zero_indexed_detection_tensor,
     _validate_scratch_faster_rcnn_checkpoint,
+    _validate_scratch_yolo26_checkpoint,
     compose_comparison_grid,
     select_comparison_images,
 )
@@ -75,6 +76,26 @@ def test_scratch_faster_rcnn_checkpoint_guard() -> None:
         assert "randomly initialized" in str(error)
     else:
         raise AssertionError("Expected the scratch-only checkpoint guard to reject ImageNet initialization")
+
+
+def test_scratch_yolo26_checkpoint_guard() -> None:
+    """A pretrained-initialized YOLO26 artifact cannot enter the scratch grid."""
+    _validate_scratch_yolo26_checkpoint({"initialization": None})
+    _validate_scratch_yolo26_checkpoint({})
+
+    try:
+        _validate_scratch_yolo26_checkpoint(
+            {
+                "initialization": {
+                    "source_format": "ultralytics_model",
+                    "source_sha256": "0" * 64,
+                }
+            }
+        )
+    except ValueError as error:
+        assert "pretrained initialization" in str(error)
+    else:
+        raise AssertionError("Expected the scratch-only YOLO26 guard to reject pretrained initialization")
 
 
 def test_ground_truth_coverage_image_selection() -> None:

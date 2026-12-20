@@ -228,6 +228,70 @@ def test_kfold_runners_accept_early_stopped_checkpoints() -> None:
             assert epoch == 42
 
 
+def test_completed_run_matches_requires_the_same_pretrained_initialization() -> None:
+    """A reused run root cannot mix a pretrained-initialized fold with a scratch one."""
+    fold_root = Path("fold_1")
+    names = ("defect",)
+    settings = {"epochs": 50, "init_weights": "weights/yolo26n.pt"}
+    with tempfile.TemporaryDirectory() as tmp:
+        checkpoint_path = Path(tmp) / "last.pt"
+        recorded_args = {
+            "data_root": str(fold_root),
+            "epochs": 50,
+            "init_weights": "weights/yolo26n.pt",
+        }
+        torch.save(
+            {
+                "epoch": 50,
+                "args": recorded_args,
+                "class_names": list(names),
+                "training_completed": True,
+            },
+            checkpoint_path,
+        )
+        matches, epoch, completed, mismatches = yolo26_completed_run_matches(
+            checkpoint_path, fold_root, settings, names
+        )
+        assert matches, mismatches
+        assert completed
+        assert epoch == 50
+
+        torch.save(
+            {
+                "epoch": 50,
+                "args": {**recorded_args, "init_weights": None},
+                "class_names": list(names),
+                "training_completed": True,
+            },
+            checkpoint_path,
+        )
+        matches, _, completed, mismatches = yolo26_completed_run_matches(
+            checkpoint_path, fold_root, settings, names
+        )
+        assert not matches
+        assert completed
+        assert any("init_weights" in mismatch for mismatch in mismatches)
+
+        # The path can stay the same while the weights behind it change, so the digest
+        # recorded in the checkpoint decides whether a completed fold is reusable.
+        torch.save(
+            {
+                "epoch": 50,
+                "args": recorded_args,
+                "class_names": list(names),
+                "training_completed": True,
+                "initialization": {"source_sha256": "0" * 64},
+            },
+            checkpoint_path,
+        )
+        matches, _, completed, mismatches = yolo26_completed_run_matches(
+            checkpoint_path, fold_root, settings, names, "a" * 64
+        )
+        assert not matches
+        assert completed
+        assert any("initialization" in mismatch for mismatch in mismatches)
+
+
 def test_kfold_train_commands_forward_resize_mode() -> None:
     """New geometry studies cannot silently fall back to historical stretch mode."""
     shared = {
@@ -260,6 +324,7 @@ def test_kfold_train_commands_forward_resize_mode() -> None:
         "cosine_final_factor": 0.02,
         "ema_decay": 0.0,
         "checkpoint_selection": "map50",
+        "close_mosaic_epochs": 0,
     }
     fold_root = Path("fold_1")
     run_dir = Path("runs") / "fold_1"
@@ -273,6 +338,7 @@ def test_kfold_train_commands_forward_resize_mode() -> None:
         one2many_topk=10,
         one2one_topk=1,
         focal_gamma=2.0,
+        init_weights=None,
     )
     faster_args = SimpleNamespace(
         **shared,
@@ -287,6 +353,16 @@ def test_kfold_train_commands_forward_resize_mode() -> None:
         assert command[resize_index + 1] == "letterbox"
         nominal_index = command.index("--nominal-batch-size")
         assert command[nominal_index + 1] == "0"
+
+    initialized = build_yolo26_train_command(
+        SimpleNamespace(**{**vars(yolo_args), "init_weights": Path("weights/yolo26n.pt")}),
+        fold_root,
+        run_dir,
+        num_classes=5,
+    )
+    init_index = initialized.index("--init-weights")
+    assert initialized[init_index + 1] == str(Path("weights/yolo26n.pt"))
+    assert "--init-weights" not in build_yolo26_train_command(yolo_args, fold_root, run_dir, num_classes=5)
 
 
 def test_gradient_accumulation_matches_nominal_batch() -> None:

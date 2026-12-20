@@ -14,6 +14,7 @@ import torch
 
 from cv_utils import PROJECT_ROOT, discover_folds, project_path, render_fold_path, validate_cv_layout
 from image_geometry import DEFAULT_RESIZE_MODE, RESIZE_MODE_CHOICES, validate_resize_mode
+from pretrained_initialization import sha256_file
 from model_ema import DEFAULT_EMA_DECAY, validate_ema_decay
 from online_augmentation import (
     DEFAULT_ONLINE_AUGMENTATION,
@@ -55,6 +56,7 @@ def training_settings(args: argparse.Namespace, num_classes: int) -> dict[str, A
         "device": args.device,
         "scale": args.scale,
         "num_classes": num_classes,
+        "init_weights": str(args.init_weights) if args.init_weights is not None else None,
         "box_gain": args.box_gain,
         "cls_gain": args.cls_gain,
         "reg_gain": args.reg_gain,
@@ -171,6 +173,8 @@ def build_train_command(
     ]
     if args.use_p2:
         command.append("--use-p2")
+    if args.init_weights is not None:
+        command.extend(["--init-weights", str(args.init_weights)])
     if args.balanced_sampling:
         command.append("--balanced-sampling")
     return command
@@ -198,6 +202,7 @@ def completed_run_matches(
     fold_root: Path,
     expected_settings: dict[str, Any],
     expected_names: tuple[str, ...],
+    expected_initialization_sha256: str | None = None,
 ) -> tuple[bool, int, bool, list[str]]:
     """Return whether a completed checkpoint matches the requested fold protocol."""
     checkpoint = read_checkpoint(last_path)
@@ -243,6 +248,15 @@ def completed_run_matches(
         if not values_match(expected, actual):
             mismatches.append(f"{key}: expected {expected!r}, found {actual!r}")
 
+    if expected_initialization_sha256 is not None:
+        initialization = checkpoint.get("initialization")
+        recorded_sha256 = initialization.get("source_sha256") if isinstance(initialization, dict) else None
+        if recorded_sha256 != expected_initialization_sha256:
+            mismatches.append(
+                "initialization: expected weights sha256 "
+                f"{expected_initialization_sha256}, found {recorded_sha256!r}"
+            )
+
     saved_data_root = saved_args.get("data_root")
     try:
         if Path(saved_data_root).resolve() != fold_root.resolve():
@@ -283,6 +297,14 @@ def write_plan(
             "num_classes": dataset_config.num_classes,
             "class_names": list(dataset_config.class_names),
         },
+        "initialization": (
+            {
+                "init_weights": str(args.init_weights),
+                "init_weights_sha256": sha256_file(args.init_weights),
+            }
+            if args.init_weights is not None
+            else None
+        ),
         "training_settings": settings,
         "notes": [
             "Folds are trained sequentially to avoid sharing a single GPU across concurrent jobs.",
@@ -340,6 +362,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", type=str, default="cuda")
     parser.add_argument("--scale", type=str, default="n")
+    parser.add_argument(
+        "--init-weights",
+        type=Path,
+        default=None,
+        help=(
+            "Architecture-compatible pretrained initialization forwarded to every fold, "
+            "for example yolo26n.pt; the file digest is recorded in training_plan.json"
+        ),
+    )
     parser.add_argument("--box-gain", type=float, default=7.5)
     parser.add_argument("--cls-gain", type=float, default=0.5)
     parser.add_argument("--reg-gain", type=float, default=1.5)
@@ -402,6 +433,10 @@ def main() -> None:
     if args.close_mosaic_epochs and mosaic_component(args.online_augmentation) is None:
         raise ValueError("--close-mosaic-epochs requires a policy with a mosaic component")
     args.resize_mode = validate_resize_mode(args.resize_mode)
+    if args.init_weights is not None:
+        args.init_weights = project_path(args.init_weights)
+        if not args.init_weights.is_file():
+            raise FileNotFoundError(f"--init-weights file does not exist: {args.init_weights}")
     args.ema_decay = validate_ema_decay(args.ema_decay)
     if args.nominal_batch_size < 0:
         raise ValueError("--nominal-batch-size must be non-negative")
@@ -413,6 +448,9 @@ def main() -> None:
     folds = discover_folds(args.data_root, args.folds or None)
     fold_roots, dataset_config = validate_cv_layout(args.data_root, folds)
     settings = training_settings(args, dataset_config.num_classes)
+    initialization_sha256 = (
+        sha256_file(args.init_weights) if args.init_weights is not None else None
+    )
     if not args.dry_run:
         write_plan(args, folds, dataset_config, settings)
 
@@ -432,6 +470,7 @@ def main() -> None:
                 fold_root,
                 settings,
                 dataset_config.class_names,
+                initialization_sha256,
             )
             if completed and matches:
                 print(f"fold={fold}: skipping matching completed run at epoch={completed_epoch}: {run_dir}")
@@ -464,6 +503,7 @@ def main() -> None:
             fold_root,
             settings,
             dataset_config.class_names,
+            initialization_sha256,
         )
         if not matches or not completed:
             raise RuntimeError(

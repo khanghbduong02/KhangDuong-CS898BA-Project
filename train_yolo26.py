@@ -26,6 +26,7 @@ from image_geometry import (
     validate_resize_mode,
 )
 from model_ema import DEFAULT_EMA_DECAY, ModelEMA, validate_ema_decay
+from pretrained_initialization import initialize_yolo26, write_initialization_report
 from models.yolo26_torch import build_yolo26, class_aware_nms
 from online_augmentation import (
     DEFAULT_ONLINE_AUGMENTATION,
@@ -853,6 +854,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", type=str, default="cuda", help="Training device, e.g. cuda or cuda:0")
     parser.add_argument("--scale", type=str, default="n", help="YOLO26 scale variant")
     parser.add_argument(
+        "--init-weights",
+        type=Path,
+        default=None,
+        help=(
+            "Optional architecture-compatible pretrained initialization, for example the "
+            "official yolo26n.pt COCO checkpoint. Tensors transfer only where the local "
+            "module and shape match exactly, and the measured transfer report is written "
+            "to --save-dir/initialization.json"
+        ),
+    )
+    parser.add_argument(
         "--num-classes",
         type=int,
         default=None,
@@ -923,6 +935,12 @@ def main() -> None:
     if args.close_mosaic_epochs and mosaic_component(args.online_augmentation) is None:
         raise ValueError("--close-mosaic-epochs requires a policy with a mosaic component")
     args.resize_mode = validate_resize_mode(args.resize_mode)
+    if args.init_weights is not None:
+        init_weights_path = Path(args.init_weights)
+        if not init_weights_path.is_file():
+            raise FileNotFoundError(f"--init-weights file does not exist: {init_weights_path}")
+        # Saved as the string the caller passed, so a K-fold run-root check compares like with like.
+        args.init_weights = str(init_weights_path)
     args.ema_decay = validate_ema_decay(args.ema_decay)
     if args.nominal_batch_size < 0:
         raise ValueError("--nominal-batch-size must be non-negative")
@@ -988,7 +1006,12 @@ def main() -> None:
         scale=args.scale,
         reg_max=args.reg_max,
         use_p2=args.use_p2,
-    ).to(device)
+    )
+    initialization_report = None
+    if args.init_weights is not None:
+        initialization_report = initialize_yolo26(model, Path(args.init_weights))
+        print(initialization_report.summary(), flush=True)
+    model = model.to(device)
     model_strides = tuple(int(stride) for stride in model.detect.stride.detach().cpu().tolist())
     optimizer = AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     training_control = PlateauEarlyStopping(optimizer, training_control_config)
@@ -1023,6 +1046,11 @@ def main() -> None:
     use_amp = device.type == "cuda"
 
     args.save_dir.mkdir(parents=True, exist_ok=True)
+    if initialization_report is not None:
+        initialization_path = write_initialization_report(
+            initialization_report, args.save_dir / "initialization.json"
+        )
+        print(f"Pretrained initialization report written to {initialization_path}")
     best_path = args.save_dir / "best.pt"
     last_path = args.save_dir / "last.pt"
 
@@ -1192,6 +1220,9 @@ def main() -> None:
             ),
             "validation_map50_95": (
                 float(selection_metrics["map50_95"]) if selection_metrics is not None else None
+            ),
+            "initialization": (
+                initialization_report.to_dict() if initialization_report is not None else None
             ),
             "checkpoint_weight_source": "raw",
             "checkpoint_selection_weight_source": "ema" if ema is not None else "raw",

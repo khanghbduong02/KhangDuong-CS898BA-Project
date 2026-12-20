@@ -184,6 +184,8 @@ The completed mAP50-based checkpoint-selection intervention improved both histor
 
 A fixed three-fold DFL (`reg_max=16`) box-regression experiment was then evaluated with the same 960 input, focal/weight settings, NMS, batch size, seed, and epoch budget under the historical one-to-one inference protocol. It was rejected: mAP50 was $0.0802 \pm 0.0258$ and mAP50–95 was $0.0258 \pm 0.0093$, both below historical direct regression plus NMS. The DFL implementation and compatibility tests remain in the codebase as a documented negative architecture result; the selected custom head remains direct regression (`reg_max=1`).
 
+The practical post-submission track now has its last Phase 4 training item implemented. Phase 4's two earlier training experiments were rejected by measurement — composed mosaic on 2026-11-15 and the reference nominal batch (`nbs 64`) on 2026-12-02 — so initialization is what remained. The custom YOLO26 can now be initialized from official COCO weights through `--init-weights`: every official `model.<index>.` tensor is translated by an explicit structural table and loaded only when a local tensor of the same shape exists, which on the real `yolo26n.pt` transfers `588 / 708` tensors (`84.7%` of parameters) at five classes and leaves the `120` class-tower and structurally different bottleneck tensors at their local initialization. The custom Faster R-CNN uses its existing torchvision ImageNet backbone path with a `0.1` backbone learning-rate multiplier. Both paired three-fold runs are registered in the plan, pre-registered to be adopted only if mAP50 rises on two of three folds with Spaghetti AP50 not lower; the runs are pending on the GPU host. The evaluation-only NMS-IoU sweep that runs before them is specified as command lines in the same plan, §Phase 4: First Experiment, together with the GPU-host preflight. See [POST_SUBMISSION_PRACTICAL_PLAN.md](POST_SUBMISSION_PRACTICAL_PLAN.md) for the measured transfer table and the decision rule.
+
 ### Reusable K-fold cross-validation
 
 The project separates one-fold model logic from cross-validation orchestration:
@@ -262,7 +264,7 @@ Interpretation:
 
 Decision: **affine is adopted for both architectures.** Selected recipes are now:
 
-- Custom Faster R-CNN: `letterbox + hflip + affine`
+- Custom Faster R-CNN: `letterbox + affine` (run root `post_submission_letterbox_hflip_affine`; the `hflip` in that name is historical)
 - Custom YOLO26: `letterbox + affine`
 
 Run roots for inspection: `runs/yolo26/post_submission_letterbox_affine` and `runs/faster_rcnn/post_submission_letterbox_hflip_affine`.
@@ -325,13 +327,13 @@ python eval_faster_rcnn_kfold_cv.py --data-root cv-data/roboflow-3d-print-fail-v
 | Model | Recipe | mAP50 mean ± SD |
 | --- | --- | ---: |
 | Custom YOLO26 | letterbox + `affine` | 0.2320 ± 0.0113 |
-| Custom Faster R-CNN | letterbox + hflip + `affine` | 0.4429 ± 0.0084 |
+| Custom Faster R-CNN | letterbox + `affine` | 0.4429 ± 0.0084 |
 
 Stepwise check (mean mAP50): `affine` > `affine_medium` > `affine_strong` for both models, so the simplest strength is the selected one.
 
 **Mosaic (component 5): implemented, scored in Phase 4, rejected.** Test coverage: `test_mosaic_presets_are_valid_and_ordered` (presets valid, ordered by strength, seed-reproducible) and `test_mosaic_datasets_keep_targets_aligned_and_are_reproducible` (box/label alignment, image geometry, seed reproducibility) in [tests/test_online_augmentation.py](tests/test_online_augmentation.py). A fold-1 smoke confirmed 2x2 composition with a `(3, 960, 960)` canvas and valid box/label alignment for both architectures. The Phase 4 paired runs then scored the composed policy `mosaic+hflip+hsv` with `--close-mosaic-epochs 10` on the frozen three folds: custom YOLO26 fell from $0.2320 \pm 0.0113$ to $0.1553 \pm 0.0124$ and custom Faster R-CNN from $0.4429 \pm 0.0084$ to $0.2452 \pm 0.0447$, with mAP50 lower on all six folds and Spaghetti AP50 lower for YOLO26. Mosaic is therefore not part of the selected recipe for either model; `mosaic_medium` and `mosaic_strong` remain untested and no strength ordering is claimed.
 
-**Composition and `close_mosaic`.** `--online-augmentation` accepts `+`-joined components in the fixed Ultralytics order (`mosaic`, `affine`, `hflip`, `hsv`), for example `mosaic+hflip+hsv`. `augment_image` composes the forward matrices so composed geometry keeps boxes aligned with pixels, and the appearance component is applied last. `--close-mosaic-epochs N` switches the training dataset to the non-mosaic remainder for the final `N` epochs, matching Ultralytics `close_mosaic`; validation always stays `none`. Both are exercised by `run_phase4_mosaic_composition.bat`.
+**Composition and `close_mosaic`.** `--online-augmentation` accepts `+`-joined components in the fixed Ultralytics order (`mosaic`, `affine`, `hflip`, `hsv`), for example `mosaic+hflip+hsv`. `augment_image` composes the forward matrices so composed geometry keeps boxes aligned with pixels, and the appearance component is applied last. `--close-mosaic-epochs N` switches the training dataset to the non-mosaic remainder for the final `N` epochs, matching Ultralytics `close_mosaic`; validation always stays `none`. Both were exercised by the closed composed-mosaic experiment.
 
 **Gradient accumulation (`nbs`).** Both trainers accept `--nominal-batch-size`, matching Ultralytics' `nbs`: the optimizer steps once per `round(nbs / --batch-size)` micro-batches and that window's micro-batch losses are averaged, so `--nominal-batch-size 64` reproduces a 64-image update at any micro-batch size. The default `0` disables accumulation and preserves every earlier result exactly. **The Phase 4 `nbs 64` runs were scored and rejected:** at the frozen 50-epoch budget the optimizer takes 8x (YOLO26) and 32x (Faster R-CNN) fewer updates per epoch, and mAP50 fell on all six folds — YOLO26 $0.2320 \pm 0.0113 \rightarrow 0.1157 \pm 0.0100$ and Faster R-CNN $0.4429 \pm 0.0084 \rightarrow 0.2572 \pm 0.0118$ — with Spaghetti AP50 lower for both. Neither selected recipe changes; the flag remains available at its `0` default.
 
@@ -663,6 +665,25 @@ Test evaluation for the 5e-5 run:
 ```bash
 python eval_yolo26.py --checkpoint runs/yolo26/baseline_e2e_lr5e-5/best.pt --data-root processed-data/baseline --split test --device cuda --batch-size 8 --imgsz 640 --workers 0
 ```
+
+### Phase 4 pretrained initialization: architecture-compatible Ultralytics weights
+
+[pretrained_initialization.py](pretrained_initialization.py) loads an external pretrained checkpoint into the local YOLO26 and reports exactly what transferred. It accepts an official Ultralytics checkpoint, a project checkpoint, or a plain tensor state dict, translates official `model.<index>.` layer names through `YOLO26_OFFICIAL_LAYER_MODULES`, and loads only tensors whose local module exists with an identical shape. Nothing is silently dropped: shape mismatches, unmapped source tensors, and the local tensors left at their own initialization are all listed in the report.
+
+A transfer that initializes less than half of any body module, half of all parameters, or no detection-head tensor at all is rejected rather than recorded as an initialization, which is what separates an architecture-compatible load from shape coincidence: `yolo11n` reaches only `22%` coverage in the neck and a wrong-scale source reaches `0%`. Measured against the official `yolo26n.pt` (`708` tensors) at the project's five classes, `588 / 708` tensors and `2,273,594 / 2,684,184` parameters (`84.7%`) transfer. The retained tensors are the class towers, whose width depends on `nc`, and the inner bottleneck convs of `b2`, `b4`, and `h22`, where the local `C3k2` hidden width differs from the official graph. At `nc=80` as a structural control the same mapping transfers `690 / 708` tensors.
+
+```bash
+# One fold, initialized from official COCO weights.
+python train_yolo26.py --data-root cv-data/roboflow-3d-print-fail-v1/fold_1 --epochs 50 --imgsz 960 --resize-mode letterbox --online-augmentation affine --init-weights yolo26n.pt
+
+# Full paired Phase 4 experiment for both architectures, then evaluation.
+python run_yolo26_kfold_cv.py --data-root cv-data/roboflow-3d-print-fail-v1 --run-root runs/yolo26/post_submission_letterbox_affine_yolo26n_init --epochs 50 --batch-size 8 --imgsz 960 --workers 0 --seed 42 --device cuda --scale n --focal-gamma 2 --class-positive-weight-power 0.25 --checkpoint-selection map50 --reduce-lr-patience 0 --reduce-lr-cooldown 0 --early-stopping-patience 0 --ema-decay 0 --resize-mode letterbox --online-augmentation affine --init-weights yolo26n.pt
+python run_faster_rcnn_kfold_cv.py --data-root cv-data/roboflow-3d-print-fail-v1 --run-root runs/faster_rcnn/post_submission_letterbox_affine_imagenet --epochs 50 --batch-size 2 --imgsz 960 --workers 0 --seed 42 --device cuda --scale s --backbone-weights imagenet --backbone-lr-multiplier 0.1 --class-positive-weight-power 0.25 --checkpoint-selection map50 --lr-schedule cosine --warmup-epochs 3 --warmup-start-factor 0.1 --cosine-final-factor 0.02 --reduce-lr-patience 0 --reduce-lr-cooldown 0 --early-stopping-patience 0 --ema-decay 0 --resize-mode letterbox --online-augmentation affine
+python eval_yolo26_kfold_cv.py --data-root cv-data/roboflow-3d-print-fail-v1 --run-root runs/yolo26/post_submission_letterbox_affine_yolo26n_init --imgsz 960 --batch-size 8 --workers 0 --device cuda --conf-thresh 0.25
+python eval_faster_rcnn_kfold_cv.py --data-root cv-data/roboflow-3d-print-fail-v1 --run-root runs/faster_rcnn/post_submission_letterbox_affine_imagenet --imgsz 960 --batch-size 2 --workers 0 --device cuda --conf-thresh 0.25
+```
+
+Each run prints the transfer report, writes it to `<save-dir>/initialization.json`, and stores it in the checkpoint under `initialization`; the K-fold runner also records the weight file's SHA-256 in `training_plan.json`. Tests: `python -m pytest tests/test_pretrained_initialization.py`. Reading an official Ultralytics `.pt` executes a pickled detector object, so that form needs `ultralytics` installed; plain tensor state dicts do not, which is why the mapping is tested without it. The official-file read path itself has not been exercised on the development host — it runs on the GPU host, using the command lines above.
 
 ## Phase 2 Component 5: mosaic
 

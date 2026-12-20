@@ -285,6 +285,15 @@ def _checkpoint_weight_source(checkpoint: dict[str, Any]) -> str:
     return source
 
 
+def _validate_scratch_yolo26_checkpoint(checkpoint: dict[str, Any]) -> None:
+    """Reject YOLO26 checkpoints initialized from external pretrained weights."""
+    if checkpoint.get("initialization") is not None:
+        raise ValueError(
+            "The comparison grid accepts only a scratch local YOLO26 checkpoint; this one "
+            "records a pretrained initialization (see its initialization metadata)."
+        )
+
+
 def _validate_scratch_faster_rcnn_checkpoint(checkpoint: dict[str, Any]) -> None:
     """Reject FRCNN checkpoints that would invalidate the scratch-only grid."""
     saved_args = checkpoint.get("args", {})
@@ -396,6 +405,7 @@ def main() -> None:
     faster_rcnn_weight_source = _checkpoint_weight_source(faster_rcnn_checkpoint)
     if yolo_weight_source != "raw" or faster_rcnn_weight_source != "raw":
         raise ValueError("The comparison grid accepts only selected raw local checkpoint weights, not EMA weights")
+    _validate_scratch_yolo26_checkpoint(yolo_checkpoint)
     _validate_scratch_faster_rcnn_checkpoint(faster_rcnn_checkpoint)
 
     yolo_scale, yolo_reg_max, yolo_use_p2 = _checkpoint_model_settings(yolo_checkpoint)
